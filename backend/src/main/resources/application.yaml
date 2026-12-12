@@ -1,3 +1,21 @@
 spring:
   application:
     name: eventbooking
+  profiles:
+    active: dev
+  docker:
+    compose:
+      lifecycle-management: start-only
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: when-authorized

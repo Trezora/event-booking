@@ -34,3 +34,6 @@ build/
 
 ### AI assistant ###
 .junie/
+
+
+.env
