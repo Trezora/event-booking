@@ -1,0 +1,25 @@
+# Secrets
+.env
+.env.*
+
+# Java build output
+target/
+build/
+.gradle/
+*.class
+*.log
+
+# IDE and editor files
+.idea/
+*.iml
+.vscode/
+*.swp
+
+# Frontend (for later)
+node_modules/
+.next/
+out/
+
+# OS files
+.DS_Store
+Thumbs.db
