@@ -50,5 +50,5 @@ public class AuthController {
     public void logout(@Valid @RequestBody RefreshTokenRequest request) {
         logoutService.logout(request.refreshToken());
     }
-    
+
 }
