@@ -19,3 +19,11 @@ management:
   endpoint:
     health:
       show-details: when-authorized
+
+app:
+  jwt:
+    issuer: http://localhost:8080
+    access-token-ttl: 15m
+    refresh-token-ttl: 7d
+    public-key: file:.keys/public.pem
+    private-key: file:.keys/private.pem
