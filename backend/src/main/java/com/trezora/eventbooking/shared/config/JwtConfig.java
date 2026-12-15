@@ -6,6 +6,7 @@ import com.nimbusds.jose.jwk.source.ImmutableJWKSet;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.security.oauth2.core.DelegatingOAuth2TokenValidator;
 import org.springframework.security.oauth2.jwt.*;
 
 @Configuration
@@ -24,9 +25,10 @@ public class JwtConfig {
     @Bean
     JwtDecoder jwtDecoder(JwtProperties props) {
         NimbusJwtDecoder decoder = NimbusJwtDecoder.withPublicKey(props.publicKey()).build();
-
-        decoder.setJwtValidator(JwtValidators.createDefaultWithIssuer(props.issuer()));
-
+        decoder.setJwtValidator(new DelegatingOAuth2TokenValidator<>(
+                JwtValidators.createDefaultWithIssuer(props.issuer()),
+                new JwtClaimValidator<String>(JwtClaimNames.SUB, sub -> !sub.isBlank())
+        ));
         return decoder;
     }
 }
