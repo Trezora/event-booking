@@ -1,12 +1,15 @@
 # Event Booking Platform
 
+![Backend CI](https://github.com/Trezora/event-booking/actions/workflows/backend-ci.yml/badge.svg)
+
 A full-stack event booking platform. Organizers publish events, attendees discover them and book tickets.
 This repository is a portfolio project built with production practices in mind: a modular monolith,
-versioned database migrations, stateless JWT authentication with refresh-token rotation, and a
-fully containerized local environment.
+versioned database migrations, stateless JWT authentication with refresh-token rotation, CQRS-style
+use cases, integration tests against a real database, and CI on every pull request.
 
-> **Status:** Phase 1 in progress. The **Identity** module (registration, login, JWT auth, refresh
-> tokens, roles) is complete. Events, bookings and payments come next.
+> **Status:** Phase 1 (backend) is complete. The **Identity** module (registration, login, JWT auth,
+> refresh tokens, roles, admin user management) is done, tested and running in CI.
+> Next: the Phase 1 frontend, then the Catalog module (events and ticket types).
 
 ---
 
@@ -17,11 +20,14 @@ fully containerized local environment.
 3. [Project structure](#project-structure)
 4. [Getting started](#getting-started)
 5. [Authentication design](#authentication-design)
-6. [Database](#database)
-7. [API reference](#api-reference)
-8. [Testing the API](#testing-the-api)
-9. [Design decisions](#design-decisions)
-10. [Roadmap](#roadmap)
+6. [Admin user management](#admin-user-management)
+7. [Error handling](#error-handling)
+8. [Database](#database)
+9. [API reference](#api-reference)
+10. [Testing](#testing)
+11. [CI and branch protection](#ci-and-branch-protection)
+12. [Design decisions](#design-decisions)
+13. [Roadmap](#roadmap)
 
 ---
 
@@ -32,14 +38,18 @@ fully containerized local environment.
 | Language | **Java 25** (LTS) | Latest long-term-support release: records, pattern matching, virtual threads. |
 | Framework | **Spring Boot 4.2** (Spring Framework 7) | Current generation of Spring with first-class support for everything below. |
 | Architecture | **Spring Modulith** | Enforces module boundaries inside one deployable app (see [Architecture](#architecture)). |
-| Database | **PostgreSQL 18** | Reliable relational store with strong constraints, `timestamptz`, UUIDs and partial/functional indexes. |
-| Migrations | **Flyway** | Schema changes are versioned SQL files, reviewed like code and applied the same way in every environment. |
-| ORM | **Spring Data JPA / Hibernate** | Repositories with derived queries; `ddl-auto: validate` so Hibernate never changes the schema. |
+| Database | **PostgreSQL 18** | Reliable relational store with strong constraints, `timestamptz`, UUIDs and functional indexes. |
+| Migrations | **Flyway** | Schema changes are versioned SQL files, reviewed like code and applied the same way everywhere. |
+| ORM | **Spring Data JPA / Hibernate** | Repositories, Specifications for dynamic filters; `ddl-auto: validate` so Hibernate never changes the schema. |
 | Security | **Spring Security + OAuth2 Resource Server** | Standard JWT validation pipeline; easy to switch to an external identity provider later. |
+| API docs | **springdoc-openapi** (Swagger UI) | Interactive, always up-to-date API documentation generated from the code. |
+| Errors | **RFC 9457 Problem Details** | One consistent JSON error format for every endpoint. |
+| Testing | **JUnit 5, MockMvc, Testcontainers** | Integration tests run against a real PostgreSQL in Docker, not an in-memory fake. |
+| CI | **GitHub Actions** | Every pull request is built and tested; `main` only accepts green PRs. |
 | Cache / broker | **Redis 8**, **RabbitMQ 4** | Provisioned for upcoming features (ticket holds, async events). |
 | Mail (dev) | **Mailpit** | Catches outgoing emails locally with a web UI. |
 | Build | **Maven** (wrapper included) | |
-| Local infra | **Docker Compose** + Spring Boot Docker Compose support | `./mvnw spring-boot:run` starts the required containers automatically. |
+| Local infra | **Docker Compose** + Spring Boot Docker Compose support | Starting the app starts the required containers automatically. |
 | Boilerplate | **Lombok** (`@Getter`, `@RequiredArgsConstructor` only) | Less noise without hiding domain logic. |
 
 ---
@@ -54,12 +64,15 @@ other modules can only use what it deliberately exposes.
 
 ```
 com.trezora.eventbooking
-├── identity     users, authentication, tokens, roles      ✅ done
-├── events       (next) event catalog, venues, ticket types
-├── bookings     (next) reservations, tickets
+├── identity     users, authentication, tokens, roles, admin    ✅ done
+├── catalog      (next) events, venues, ticket types
+├── bookings     (later) reservations, tickets
 ├── payments     (later) Stripe checkout & webhooks
-└── shared       cross-cutting: security config, base exceptions, clock
+└── shared       cross-cutting: security/JWT config, base exceptions, error handler, paging
 ```
+
+The events module is called **catalog** on purpose: "events" would clash with the *domain events*
+that modules will publish to each other (`EventPublished`, `BookingConfirmed`, ...).
 
 **Why a modular monolith and not microservices?**
 - One deployment, one database, simple local setup and debugging, with no distributed transactions.
@@ -70,37 +83,65 @@ com.trezora.eventbooking
 
 ### Layers inside a module
 
-Each module uses the same layered layout:
-
 ```
 identity/
-├── api/            REST controllers (HTTP in/out only, no business logic)
-├── application/    use-case services (@Transactional) + dtos/
-├── domain/         entities/ and enums/ (business rules live here)
-├── persistence/    Spring Data repositories
-├── security/       token creation (identity-specific)
-└── shared/         exceptions/ used by several layers of this module
+├── api/              REST controllers (HTTP in/out only, no business logic)
+├── application/
+│   ├── commands/     use cases that change state     (XxxCommand + XxxCommandHandler)
+│   ├── queries/      use cases that only read        (XxxQuery + XxxQueryHandler)
+│   └── dtos/         HTTP request/response records
+├── domain/           entities/ and enums/ (business rules live here)
+├── persistence/      Spring Data repositories + Specifications
+├── security/         token creation (identity-specific)
+└── shared/           exceptions/ used by several layers of this module
 ```
 
 Dependency direction: `api → application → domain ← persistence`.
 
-- **Controllers are thin.** They validate input (`@Valid`), call one service and return a DTO.
-- **Services hold one use case each** (`RegistrationService`, `LoginService`, `RefreshTokenService`,
-  `LogoutService`, `UserService`). That keeps classes small and makes a later CQRS split
-  (commands vs queries) mechanical.
+### CQRS-style use cases (without a mediator)
+
+Every use case is one small class with one `handle(...)` method:
+
+```java
+// controller: maps HTTP → command (adds IP, user agent, current user id from the JWT)
+loginHandler.handle(new LoginUserCommand(request.email(), request.password(), ip, userAgent));
+```
+
+| | Commands | Queries |
+|---|---|---|
+| Purpose | change state | read only |
+| Transaction | `@Transactional` | `@Transactional(readOnly = true)` (no dirty checking, no flush) |
+| Returns | minimal data (tokens, `void` → `204`) | DTOs, never entities |
+| Examples | `RegisterUser`, `LoginUser`, `RefreshToken`, `Logout`, `DisableUser`, `GrantRole` | `GetCurrentUser`, `GetUsers` (paged search), `GetUserById` |
+
+- **Request DTO ≠ command.** The DTO is the HTTP shape and carries `@Valid` annotations. The command
+  is the use-case input and also carries context from outside the body (IP, user agent, the acting
+  admin's id). Handlers therefore know nothing about HTTP and can be called from tests, jobs or
+  message listeners.
+- **No mediator library.** Controllers call handlers directly. Spring already provides the
+  "pipeline" (validation, transactions, security, logging) through annotations and AOP, and a direct
+  call keeps "go to definition" working.
+- Commands and queries that hold credentials override `toString()` so passwords and tokens never end
+  up in logs.
+
+### Rich domain model
+
 - **Entities protect their own rules.** There are no public setters. State changes go through
-  behaviour methods (`recordFailedLogin`, `revoke`, `markReplacedBy`, ...). New objects are created
-  only through static factory methods (`User.create`, `RefreshToken.issue`) that guarantee a valid
-  initial state.
-- **Entities never leave the application layer.** Controllers receive and return DTOs (Java
-  `record`s), so internal fields such as `passwordHash` can never leak into a response.
+  behaviour methods (`recordFailedLogin`, `disable`, `enable`, `unlock`, `grantRole`, `revokeRole`,
+  `revoke`, `markReplacedBy`, ...). New objects are created only through static factory methods
+  (`User.create`, `RefreshToken.issue`) that guarantee a valid initial state.
+- **Entities never leave the application layer.** Controllers receive and return DTO records, so
+  internal fields such as `passwordHash` can never leak into a response.
+- **No explicit `save()` for updates.** Handlers load an entity inside a transaction, call a
+  behaviour method, and Hibernate's dirty checking writes the change on commit.
 
 ### The `shared` module
 
-`shared` is marked as an **open** module, so every other module may use it. It contains:
-- `config/`: `SecurityConfig`, `JwtConfig`, `JwtProperties`, `PasswordConfig`, `ClockConfig`
+`shared` is marked as an **open** module, so every other module may use it:
+- `config/`: `SecurityConfig`, `JwtConfig`, `JwtProperties`, `PasswordConfig`, `ClockConfig`, `OpenApiConfig`
 - `exception/`: base exceptions (`ConflictException`, `UnauthorizedException`, `NotFoundException`).
-  Module-specific exceptions extend them, so HTTP status mapping lives in one place.
+  Module-specific exceptions extend them, so the HTTP status mapping lives in one place.
+- `web/`: `GlobalExceptionHandler` (Problem Details) and `PageResponse<T>` (stable paging contract).
 
 ---
 
@@ -108,19 +149,26 @@ Dependency direction: `api → application → domain ← persistence`.
 
 ```
 event-booking/
-├── backend/                 Spring Boot application
-│   ├── compose.yaml         local infrastructure (Postgres, Redis, RabbitMQ, Mailpit)
-│   ├── .env                 local secrets for compose (git-ignored)
-│   ├── .keys/               local JWT key pair (git-ignored)
+├── .github/workflows/
+│   └── backend-ci.yml        build + tests on every PR
+├── backend/                  Spring Boot application
+│   ├── compose.yaml          local infrastructure (Postgres, Redis, RabbitMQ, Mailpit)
+│   ├── .env                  local secrets for compose (git-ignored)
+│   ├── .keys/                local JWT key pair (git-ignored)
 │   ├── pom.xml
 │   └── src/
 │       ├── main/java/com/trezora/eventbooking/...
 │       ├── main/resources/
-│       │   ├── application.yaml
-│       │   └── db/migration/   Flyway SQL migrations
-│       └── test/java/...       ModularityTest, Testcontainers setup
-├── frontend/                (planned) Next.js + TypeScript
-└── docs/                    architecture notes, ADRs, Postman collection
+│       │   ├── application.yaml        shared configuration
+│       │   ├── application-dev.yaml    local dev only (SQL logging)
+│       │   └── db/migration/           Flyway SQL migrations
+│       └── test/
+│           ├── java/...                ModularityTest, Testcontainers config, integration tests
+│           └── resources/
+│               ├── application-test.yaml
+│               └── keys/               test-only JWT key pair (committed on purpose)
+├── frontend/                 (next) Next.js + TypeScript
+└── docs/                     architecture notes, Postman collection
 ```
 
 ---
@@ -162,8 +210,9 @@ cd backend
 ./mvnw spring-boot:run
 ```
 
-Spring Boot's Docker Compose support starts the containers from `compose.yaml`, then Flyway
-applies the migrations, and the API listens on `http://localhost:8080`.
+Spring Boot's Docker Compose support starts the containers from `compose.yaml`, Flyway applies
+the migrations, and the API listens on `http://localhost:8080`. The `dev` profile is active by
+default and logs every SQL statement with its parameters.
 
 In IntelliJ, set the run configuration's **working directory to `backend/`** so `compose.yaml`
 and `.keys/` are found.
@@ -171,16 +220,36 @@ and `.keys/` are found.
 | Service | URL / port |
 |---|---|
 | API | http://localhost:8080 |
+| Swagger UI | http://localhost:8080/swagger-ui.html |
+| OpenAPI JSON | http://localhost:8080/v3/api-docs |
 | Health check | http://localhost:8080/actuator/health |
 | PostgreSQL | localhost:5432 |
 | RabbitMQ UI | http://localhost:15672 |
 | Mailpit UI | http://localhost:8025 |
 
-### 4. Verify module boundaries
+### 4. Create the first admin
+
+New users always get the `ATTENDEE` role. Register through the API, then promote yourself once in SQL:
 
 ```bash
-./mvnw test -Dtest=ModularityTest
+docker compose exec postgres psql -U <your-db-user> -d eventbooking
 ```
+```sql
+insert into user_roles (user_id, role)
+select id, 'ADMIN' from users where email = 'you@example.com';
+```
+
+Log in again afterwards, because roles are written into the access token at login.
+After that, admins manage roles through the API.
+
+### 5. Run the tests
+
+```bash
+cd backend
+./mvnw verify
+```
+
+Docker must be running: the integration tests start their own PostgreSQL container.
 
 ---
 
@@ -209,8 +278,9 @@ revoked at any time, because it lives in the database.
 - The **public key** verifies tokens, and it is safe to share.
 - Any future service, or an external identity provider such as Keycloak, can verify tokens with
   the public key alone, without being able to create them.
-- Key paths are configuration (`app.jwt.*`), so production can mount keys from a secret manager
-  without code changes. Each key has an id (`kid`), which allows key rotation later.
+- Key paths are configuration (`app.jwt.*`). Dev uses `.keys/`, tests use committed test-only keys
+  from the classpath (`application-test.yaml`), and production will mount keys from a secret manager,
+  all without code changes. Each key has an id (`kid`), which allows key rotation later.
 
 ### Access token claims
 
@@ -223,7 +293,7 @@ revoked at any time, because it lives in the database.
 | `email` | user email |
 | `roles` | e.g. `["ATTENDEE"]`, mapped to Spring authorities `ROLE_ATTENDEE` |
 
-Tokens contain no secrets. A JWT payload is readable by anyone, and the signature only prevents
+Tokens contain no secrets. A JWT payload is readable by anyone; the signature only prevents
 **tampering**.
 
 ### Flows
@@ -237,14 +307,14 @@ Tokens contain no secrets. A JWT payload is readable by anyone, and the signatur
 4. Create the user with role `ATTENDEE`. No tokens are issued; the user logs in next.
 
 **Login** (`POST /api/auth/login`)
-1. Look up the user by email and check that the account can log in (not disabled or locked).
+1. Look up the user by email and check that the account can log in (active and not locked).
 2. Verify the password. On failure, increment `failed_login_count`. After 3 failures the account
    is **locked for 15 minutes**. The counter is persisted even though the request fails
    (`@Transactional(noRollbackFor = ...)`).
 3. Every failure returns the **same generic `401`** ("Invalid email or password"), so attackers
    cannot discover which emails are registered.
-4. On success: issue a signed access token and a new refresh token that starts a **new token
-   family**, and store the hash with user agent and IP for session tracking.
+4. On success: reset the counter, issue a signed access token and a new refresh token that starts a
+   **new token family**, and store its hash with user agent and IP for session tracking.
 
 **Authenticated requests**
 Spring Security's resource-server filter verifies the signature (public key), expiry, issuer and
@@ -253,9 +323,14 @@ subject before any controller runs. Missing or invalid token → `401`. Wrong ro
 **Refresh with rotation** (`POST /api/auth/refresh`)
 1. Hash the incoming token and load it with a **pessimistic lock** (`SELECT ... FOR UPDATE`), so
    two parallel refreshes cannot both succeed.
-2. If it is valid: issue a new refresh token in the **same family**, mark the old one as replaced
-   and revoked, and return a new access token built from fresh user data (so role changes apply).
-3. Each refresh token therefore works **exactly once**.
+2. Reject it if it is expired, or if the user has been **disabled** by an admin.
+3. Otherwise issue a new refresh token in the **same family**, mark the old one as replaced, and
+   return a new access token built from **fresh user data** (so role changes apply on the next refresh).
+4. Each refresh token therefore works **exactly once**.
+
+The temporary login lock deliberately does **not** block refresh. The lock protects against
+password guessing; a refresh token proves the user already authenticated. Otherwise anyone who
+knows an email could log that user out of every device with three wrong passwords.
 
 **Reuse detection (stolen token protection)**
 A legitimate client always holds the newest token. If an **already revoked** token is presented,
@@ -282,6 +357,77 @@ access token expires on its own within 15 minutes, which is the accepted JWT tra
 
 ---
 
+## Admin user management
+
+All endpoints under `/api/users` require the `ADMIN` role (class-level `@PreAuthorize`).
+
+| Action | What it does |
+|---|---|
+| **Search** | Paged list with optional filters (`email` contains, `status`, `role`), sorting, page size capped at 100. |
+| **Details** | Admin view of one user: status, roles, failed attempts, lock time, last login. |
+| **Disable** | Admin decision (fraud, abuse). Sets `DISABLED` **and revokes every refresh token**, so all sessions end. Login and refresh are rejected. |
+| **Enable** | Restores `ACTIVE` and clears any login lock. Old sessions do **not** come back; the user logs in again. |
+| **Unlock** | Clears the automatic lock after failed logins (support case "I locked myself out"). Never changes the status, so it cannot undo a disable. |
+| **Grant / revoke role** | One role per request (`ORGANIZER`, `ADMIN`, ...). Idempotent and easy to audit. |
+
+**Disabled vs locked**
+
+| | Disabled | Locked |
+|---|---|---|
+| Caused by | an admin | the system, after 3 wrong passwords |
+| Ends | only when an admin enables | automatically after 15 minutes (or admin unlock) |
+| Existing sessions | revoked | keep working |
+
+**Guardrails**
+- An admin cannot disable themselves or change their own roles (`409`). This also guarantees the
+  last admin can never be removed: whoever revokes `ADMIN` from someone is still an admin.
+- A user must always keep at least one role (`409`), enforced inside the `User` entity.
+- Concurrent edits are caught by optimistic locking (`@Version`) and returned as `409` instead of
+  silently overwriting each other.
+- No "change password" or "log in as user" for admins. Accounts are disabled, never hard-deleted,
+  because bookings and payments will reference them.
+
+**Known trade-off:** after a disable or role change, the user's *current* access token keeps its
+old claims until it expires (at most 15 minutes). Refresh is blocked immediately. Instant kick-out
+would need a token denylist (for example in Redis), which is planned only if needed.
+
+---
+
+## Error handling
+
+Every error uses **RFC 9457 Problem Details** (`application/problem+json`), produced by one
+`GlobalExceptionHandler` (extends `ResponseEntityExceptionHandler`):
+
+```json
+{
+  "type": "about:blank",
+  "title": "Bad Request",
+  "status": 400,
+  "detail": "Validation failed",
+  "instance": "/api/auth/register",
+  "errors": {
+    "email": "must be a well-formed email address",
+    "password": "size must be between 8 and 72"
+  }
+}
+```
+
+| Exception type | Status |
+|---|---|
+| Bean validation failure | `400` with an `errors` map per field |
+| Malformed JSON, bad UUID or unknown enum in the URL | `400` |
+| `UnauthorizedException` subclasses (bad credentials, invalid refresh token) | `401` |
+| `AccessDeniedException` (missing role) | `403` |
+| `NotFoundException` subclasses | `404` |
+| `ConflictException` subclasses (email taken, self-modification, last role) | `409` |
+| Optimistic locking failure | `409` |
+| Anything unexpected | `500`, logged on the server, generic message to the client |
+
+Domain exceptions extend a small set of base classes in `shared/exception`, so modules never
+depend on HTTP and the status mapping lives in exactly one place.
+
+---
+
 ## Database
 
 The schema is managed **only by Flyway**. Hibernate runs with `ddl-auto: validate`, so the
@@ -294,10 +440,9 @@ application refuses to start if entities and schema disagree.
 | `V3__create_refresh_tokens.sql` | `refresh_tokens` with rotation and family tracking |
 
 **`users`** stores the account data: UUID primary key, email (case-insensitive unique index),
-nullable `password_hash` (ready for social login), `auth_provider`, `status`
-(`ACTIVE` / `LOCKED` / `DISABLED`), `email_verified_at`, `last_login_at`, `failed_login_count`,
-`locked_until`, `version` (optimistic locking), and timestamps. Named `CHECK` constraints keep the
-data valid even if application code has a bug.
+nullable `password_hash` (ready for social login), `auth_provider`, `status`, `email_verified_at`,
+`last_login_at`, `failed_login_count`, `locked_until`, `version` (optimistic locking), and
+timestamps. Named `CHECK` constraints keep the data valid even if application code has a bug.
 
 **`user_roles`** holds roles (`ATTENDEE`, `ORGANIZER`, `ADMIN`) with primary key
 `(user_id, role)`, so duplicates are impossible.
@@ -309,24 +454,54 @@ Conventions:
 - UUID primary keys, generated in the domain factory methods.
 - `timestamptz` everywhere, mapped to `java.time.Instant` (always UTC).
 - Enums are stored as text (`@Enumerated(STRING)`), never as ordinals.
-- Optimistic locking (`@Version`) on `users` prevents lost updates from concurrent requests.
+- `default_batch_fetch_size: 50` loads lazy collections (such as roles) for a whole page in one
+  query, avoiding N+1 selects without breaking SQL pagination.
+- Search filters are built with JPA **Specifications**. The role filter uses `member of`
+  (an `EXISTS` subquery) instead of a join, so rows are never duplicated and paging stays correct.
+  `LIKE` wildcards in the email filter are escaped.
 
 ---
 
 ## API reference
 
-| Method | Path | Auth | Description | Success | Errors |
-|---|---|---|---|---|---|
-| POST | `/api/auth/register` | public | Create an account | `201` + user | `400` invalid input, `409` email taken |
-| POST | `/api/auth/login` | public | Get access + refresh token | `200` + tokens | `400`, `401` |
-| POST | `/api/auth/refresh` | public* | Rotate refresh token, get a new access token | `200` + tokens | `401` |
-| POST | `/api/auth/logout` | public* | Revoke a refresh token | `204` | `400` |
-| GET | `/api/user` | Bearer | Current user's profile | `200` + user | `401` |
-| GET | `/api/users` | Bearer, `ADMIN` | List all users | `200` + list | `401`, `403` |
-| GET | `/actuator/health` | public | Health check | `200` | |
+Full interactive documentation: **Swagger UI** at `/swagger-ui.html` (use the *Authorize* button
+with a Bearer token).
 
-\* The refresh token in the request body is the credential, so these work even after the access
-token has expired.
+### Auth (public)
+
+| Method | Path | Description | Success | Errors |
+|---|---|---|---|---|
+| POST | `/api/auth/register` | Create an account | `201` + user | `400`, `409` |
+| POST | `/api/auth/login` | Get access + refresh token | `200` + tokens | `400`, `401` |
+| POST | `/api/auth/refresh` | Rotate refresh token, get a new access token | `200` + tokens | `401` |
+| POST | `/api/auth/logout` | Revoke a refresh token | `204` | `400` |
+
+Refresh and logout are public because the refresh token in the body is the credential; they work
+even after the access token has expired.
+
+### Current user (Bearer)
+
+| Method | Path | Description | Success | Errors |
+|---|---|---|---|---|
+| GET | `/api/user` | Current user's profile | `200` | `401` |
+
+### Admin (Bearer, `ADMIN`)
+
+| Method | Path | Description | Success | Errors |
+|---|---|---|---|---|
+| GET | `/api/users?email=&status=&role=&page=&size=&sort=` | Paged user search | `200` + page | `400`, `401`, `403` |
+| GET | `/api/users/{id}` | User details (admin view) | `200` | `400`, `404` |
+| POST | `/api/users/{id}/disable` | Disable + revoke all sessions | `204` | `404`, `409` (self) |
+| POST | `/api/users/{id}/enable` | Re-activate | `204` | `404` |
+| POST | `/api/users/{id}/unlock` | Clear login lock | `204` | `404` |
+| POST | `/api/users/{id}/roles/{role}` | Grant role | `204` | `400`, `404`, `409` (self) |
+| DELETE | `/api/users/{id}/roles/{role}` | Revoke role | `204` | `400`, `404`, `409` (self / last role) |
+
+### Other
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/actuator/health` | Health check (public) |
 
 **Login response**
 ```json
@@ -338,16 +513,55 @@ token has expired.
 }
 ```
 
+**Paged response** (`PageResponse<T>`, our own stable contract instead of serializing Spring's `Page`)
+```json
+{
+  "content": [ { "id": "…", "email": "anna@example.com", "roles": ["ATTENDEE"] } ],
+  "page": 0,
+  "size": 20,
+  "totalElements": 42,
+  "totalPages": 3
+}
+```
+
 ---
 
-## Testing the API
+## Testing
 
-### Postman
+### Automated tests
 
-1. Create an environment with `baseUrl = http://localhost:8080`, `accessToken`, `refreshToken`.
-2. Set the collection's authorization to **Bearer Token** `{{accessToken}}`.
-3. Set **Register / Login / Refresh / Logout** to **No Auth**.
-4. Add this post-response script to **Login** and **Refresh**, so tokens are stored automatically:
+```bash
+cd backend
+./mvnw verify
+```
+
+- **`ModularityTest`** verifies Spring Modulith module boundaries.
+- **`AuthFlowIntegrationTest`** boots the whole application with **MockMvc** against a real
+  **PostgreSQL 18 container** (Testcontainers + `@ServiceConnection`), so Flyway migrations,
+  constraints, locking and SQL behave exactly like production.
+
+Covered scenarios:
+- Register: `201` with a bcrypt hash in the DB, duplicate `409`, invalid input `400` with field errors.
+- Login: wrong password `401`, lockout after 3 failures.
+- Protected endpoints: `200` with a token, `401` without; admin endpoint `403` for attendees.
+- Refresh: rotation, reuse of an old token revokes the whole family, sessions survive a login lock.
+- Logout: refresh afterwards gives `401`.
+- Admin: paged search and filters, details and `404`, disable blocks login and refresh,
+  enable, unlock before the lock expires, grant/revoke roles, all guardrails (`409`).
+
+Test isolation: every test registers users with a unique random email, so tests never depend on
+each other or on execution order. The `test` profile (`application-test.yaml`) points JWT signing to
+**test-only keys** committed under `src/test/resources/keys/`. They protect nothing and allow CI to
+run without any secrets.
+
+### Manual testing with Postman
+
+1. Create an environment with `baseURL = http://localhost:8080` and the variables `adminToken`,
+   `userToken`, `refreshToken`, `userId`.
+2. Set Register / Login / Refresh / Logout to **No Auth**; set other requests to
+   **Bearer Token** with `{{adminToken}}` or `{{userToken}}`.
+3. Use path variables for ids (`{{baseURL}}/api/users/:id/disable`) and the Params tab for filters.
+4. Save tokens automatically with a post-response script on Login / Refresh:
    ```javascript
    if (pm.response.code === 200) {
        const body = pm.response.json();
@@ -356,17 +570,24 @@ token has expired.
    }
    ```
 
-### Scenarios verified
+---
 
-- Register: `201`, a duplicate gives `409`, invalid input gives `400`; the password is stored as a bcrypt hash.
-- Login: `200`; a wrong password gives `401` and increments the counter; lockout after repeated
-  failures; an unknown email gives the same `401`.
-- Protected endpoint: `200` with a token, `401` without one or with a tampered token.
-- Refresh: `200` and rotation; replaying an old token gives `401` and revokes the whole family.
-- Logout: `204`, after which refresh with the same token gives `401`.
-- Admin endpoint: `403` for an attendee, `200` for an admin.
+## CI and branch protection
 
-Automated integration tests with Testcontainers are planned (see [Roadmap](#roadmap)).
+`.github/workflows/backend-ci.yml` runs on every pull request and on pushes to `main` that touch
+the backend:
+
+1. Check out the code and set up **Temurin Java 25** with a Maven dependency cache.
+2. Run `./mvnw -B -ntp verify` in `backend/`. Testcontainers uses the runner's Docker, so the
+   integration tests run against a real PostgreSQL in CI too.
+3. On failure, upload the Surefire test reports as a build artifact.
+
+The workflow uses least-privilege permissions (`contents: read`) and cancels outdated runs for
+the same branch.
+
+`main` is protected by a ruleset: changes only arrive through pull requests, the `test` check must
+pass, force pushes and deletion are blocked. Every feature lives on its own branch
+(`feat/`, `fix/`, `test/`, `ci/`, `refactor/`, `chore/`) with Conventional Commit messages.
 
 ---
 
@@ -374,11 +595,19 @@ Automated integration tests with Testcontainers are planned (see [Roadmap](#road
 
 | Decision | Alternatives considered | Reasoning |
 |---|---|---|
-| Modular monolith (Spring Modulith) | Microservices, plain monolith | Simple to run and debug, but with enforced boundaries that keep the option to split later. |
+| Modular monolith (Spring Modulith) | Microservices, plain monolith | Simple to run and debug, with enforced boundaries that keep the option to split later. |
 | Flyway SQL migrations | Hibernate auto-DDL, Liquibase | Explicit, reviewable SQL; production-safe; `validate` catches drift. |
 | Own JWT issuing (RS256) + refresh tokens in DB | Server sessions, Keycloak now | Demonstrates the full token lifecycle. The resource-server setup makes migrating to Keycloak a configuration change. |
 | Refresh-token rotation + family reuse detection | Long-lived static refresh tokens | Limits the damage of token theft; follows OAuth 2.0 security best practice. |
 | Generic login errors + temporary lockout | Detailed errors, no lockout | Prevents account enumeration and slows brute-force attacks. |
+| Login lock does not end existing sessions | Lock blocks refresh too | Prevents a denial-of-service where anyone can log a user out everywhere. |
+| CQRS-style handlers, no mediator | Service classes, MediatR-style bus | One class per use case; read/write transactions separated; Spring already provides the pipeline. |
+| Separate command records and request DTOs | Passing DTOs into handlers | Handlers are HTTP-agnostic and receive context (IP, acting user) explicitly. |
+| Action endpoints (`/disable`, `/roles/{role}`) | `PATCH` with a status or role list | Side effects are explicit, requests are idempotent, and concurrent admins don't overwrite each other. |
+| Soft disable, no user deletion | Hard delete | Keeps history and references from future bookings and payments intact. |
+| Problem Details for all errors | Custom error JSON per endpoint | One standard format that clients and tools already understand. |
+| Own `PageResponse<T>` | Serializing Spring's `Page` | Stable API contract independent of framework internals. |
+| Testcontainers PostgreSQL | H2 in-memory | Tests run on the same database engine, migrations and constraints as production. |
 | Static factory methods, no setters | Public constructors + setters (anemic model) | Objects are always valid; business rules live in one place. |
 | DTO records at the API boundary | Returning entities | No accidental data leaks; the API shape is independent of the database. |
 | Injected `Clock` | `Instant.now()` everywhere | Time-dependent logic (lockout, expiry) becomes testable. |
@@ -388,15 +617,20 @@ Automated integration tests with Testcontainers are planned (see [Roadmap](#road
 
 ## Roadmap
 
+**Phase 1: Identity**
 - [x] Project setup, Docker Compose infrastructure, Flyway, Spring Modulith
-- [x] Identity module: register, login, JWT, refresh rotation, logout, roles
-- [ ] Consistent error responses (RFC 9457 Problem Details) + OpenAPI / Swagger UI
-- [ ] Integration tests with Testcontainers
-- [ ] CI with GitHub Actions
-- [ ] Events module (catalog, search; CQRS-style read side)
+- [x] Register, login, JWT, refresh rotation with reuse detection, logout, roles
+- [x] Problem Details error responses + OpenAPI / Swagger UI
+- [x] Integration tests with Testcontainers
+- [x] CI with GitHub Actions + protected `main`
+- [x] CQRS-style command/query handlers
+- [x] Admin user management (search, details, disable/enable, unlock, roles)
+- [ ] Frontend: Next.js login, register, profile and admin user screens
+
+**Next phases**
+- [ ] Catalog module: events, ticket types, organizer workflow, public search
 - [ ] Bookings module (ticket holds with Redis, safe stock decrement)
 - [ ] Payments (Stripe Checkout, webhook confirmation)
 - [ ] Email notifications (RabbitMQ + Mailpit/SMTP)
-- [ ] Next.js frontend
 - [ ] Google login, then migration to a dedicated identity provider (Keycloak)
-- [ ] Secrets from HashiCorp Vault
+- [ ] Secrets from HashiCorp Vault, admin bootstrap from environment, deployment
