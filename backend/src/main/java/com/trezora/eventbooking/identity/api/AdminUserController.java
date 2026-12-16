@@ -34,6 +34,8 @@ public class AdminUserController {
     private final DisableUserCommandHandler disableUserCommandHandler;
     private final EnableUserCommandHandler enableUserCommandHandler;
     private final UnlockUserCommandHandler unlockUserCommandHandler;
+    private final GrantRoleCommandHandler grantRoleCommandHandler;
+    private final RevokeRoleCommandHandler revokeRoleCommandHandler;
 
     @GetMapping
     public PageResponse<UserResponse> getUsers(
@@ -66,6 +68,22 @@ public class AdminUserController {
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void unlockUser(@PathVariable UUID id) {
         unlockUserCommandHandler.handle(new UnlockUserCommand(id));
+    }
+
+    @PostMapping("/{id}/roles/{role}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void grantRole(@PathVariable UUID id, @PathVariable Role role, @AuthenticationPrincipal Jwt jwt) {
+        grantRoleCommandHandler.handle(new GrantRoleCommand(id, role, actorId(jwt)));
+    }
+
+    @DeleteMapping("/{id}/roles/{role}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void revokeRole(@PathVariable UUID id, @PathVariable Role role, @AuthenticationPrincipal Jwt jwt) {
+        revokeRoleCommandHandler.handle(new RevokeRoleCommand(id, role, actorId(jwt)));
+    }
+
+    private UUID actorId(Jwt jwt) {
+        return UUID.fromString(Objects.requireNonNull(jwt.getSubject(), "JWT subject is required"));
     }
 
 }

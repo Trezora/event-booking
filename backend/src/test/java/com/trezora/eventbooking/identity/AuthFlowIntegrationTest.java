@@ -16,8 +16,7 @@ import com.trezora.eventbooking.TestcontainersConfiguration;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -238,6 +237,41 @@ class AuthFlowIntegrationTest {
         mockMvc.perform(post("/api/users/{id}/unlock", userId(email)).header("Authorization", "Bearer " + admin))
                 .andExpect(status().isNoContent());
         loginOk(email);
+    }
+
+    @Test
+    void adminGrantOrganizer_appearsAfterNextLogin() throws Exception {
+        String admin = adminToken();
+        String email = registeredUser();
+
+        mockMvc.perform(post("/api/users/{id}/roles/ORGANIZER", userId(email))
+                        .header("Authorization", "Bearer " + admin))
+                .andExpect(status().isNoContent());
+
+        String token = loginOk(email).access();
+        mockMvc.perform(get("/api/user").header("Authorization", "Bearer " + token))
+                .andExpect(jsonPath("$.roles", org.hamcrest.Matchers.hasItem("ORGANIZER")));
+    }
+
+    @Test
+    void adminRevokeLastRole_returns409() throws Exception {
+        String admin = adminToken();
+        String email = registeredUser();   // has only ATTENDEE
+
+        mockMvc.perform(delete("/api/users/{id}/roles/ATTENDEE", userId(email))
+                        .header("Authorization", "Bearer " + admin))
+                .andExpect(status().isConflict());
+    }
+
+    @Test
+    void adminRevokeOwnAdmin_returns409() throws Exception {
+        String email = registeredUser();
+        jdbc.update("insert into user_roles (user_id, role) select id, 'ADMIN' from users where email = ?", email);
+        String admin = loginOk(email).access();
+
+        mockMvc.perform(delete("/api/users/{id}/roles/ADMIN", userId(email))
+                        .header("Authorization", "Bearer " + admin))
+                .andExpect(status().isConflict());
     }
 
     // ---------- refresh / logout ----------

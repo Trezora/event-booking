@@ -3,6 +3,7 @@ package com.trezora.eventbooking.identity.domain.entities;
 import com.trezora.eventbooking.identity.domain.enums.AuthProvider;
 import com.trezora.eventbooking.identity.domain.enums.Role;
 import com.trezora.eventbooking.identity.domain.enums.UserStatus;
+import com.trezora.eventbooking.identity.shared.exceptions.UserMustHaveRoleException;
 import jakarta.persistence.*;
 import lombok.AccessLevel;
 import lombok.Getter;
@@ -130,6 +131,9 @@ public class User {
     }
 
     public void revokeRole(Role role) {
+        if (roles.contains(role) && roles.size() == 1) {
+            throw new UserMustHaveRoleException();
+        }
         roles.remove(role);
     }
 
