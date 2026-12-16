@@ -1,7 +1,6 @@
 package com.trezora.eventbooking.identity.api;
 
-import com.trezora.eventbooking.identity.application.commands.DisableUserCommand;
-import com.trezora.eventbooking.identity.application.commands.DisableUserCommandHandler;
+import com.trezora.eventbooking.identity.application.commands.*;
 import com.trezora.eventbooking.identity.application.dtos.AdminUserResponse;
 import com.trezora.eventbooking.identity.application.dtos.UserResponse;
 import com.trezora.eventbooking.identity.application.queries.GetUserByIdQuery;
@@ -33,6 +32,8 @@ public class AdminUserController {
     private final GetUsersQueryHandler getUsersQueryHandler;
     private final GetUserByIdQueryHandler getUserByIdQueryHandler;
     private final DisableUserCommandHandler disableUserCommandHandler;
+    private final EnableUserCommandHandler enableUserCommandHandler;
+    private final UnlockUserCommandHandler unlockUserCommandHandler;
 
     @GetMapping
     public PageResponse<UserResponse> getUsers(
@@ -53,6 +54,18 @@ public class AdminUserController {
     public void disableUser(@PathVariable UUID id, @AuthenticationPrincipal Jwt jwt) {
         UUID actorId = UUID.fromString(Objects.requireNonNull(jwt.getSubject(), "JWT subject is required"));
         disableUserCommandHandler.handle(new DisableUserCommand(id, actorId));
+    }
+
+    @PostMapping("/{id}/enable")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void enableUser(@PathVariable UUID id) {
+        enableUserCommandHandler.handle(new EnableUserCommand(id));
+    }
+
+    @PostMapping("/{id}/unlock")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void unlockUser(@PathVariable UUID id) {
+        unlockUserCommandHandler.handle(new UnlockUserCommand(id));
     }
 
 }

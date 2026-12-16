@@ -143,6 +143,10 @@ public class User {
 
     public void enable() {
         this.status = UserStatus.ACTIVE;
+        unlock();
+    }
+
+    public void unlock() {
         this.failedLoginCount = 0;
         this.lockedUntil = null;
     }

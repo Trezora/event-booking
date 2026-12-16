@@ -210,6 +210,36 @@ class AuthFlowIntegrationTest {
                 .andExpect(status().isConflict());
     }
 
+    @Test
+    void adminEnable_allowsLoginAgain() throws Exception {
+        String admin = adminToken();
+        String email = registeredUser();
+        UUID id = userId(email);
+
+        mockMvc.perform(post("/api/users/{id}/disable", id).header("Authorization", "Bearer " + admin))
+                .andExpect(status().isNoContent());
+        login(email, PASSWORD).andExpect(status().isUnauthorized());
+
+        mockMvc.perform(post("/api/users/{id}/enable", id).header("Authorization", "Bearer " + admin))
+                .andExpect(status().isNoContent());
+        loginOk(email);
+    }
+
+    @Test
+    void adminUnlock_allowsLoginBeforeLockExpires() throws Exception {
+        String admin = adminToken();
+        String email = registeredUser();
+
+        for (int i = 0; i < 3; i++) {
+            login(email, "wrongpass").andExpect(status().isUnauthorized());
+        }
+        login(email, PASSWORD).andExpect(status().isUnauthorized());   // locked
+
+        mockMvc.perform(post("/api/users/{id}/unlock", userId(email)).header("Authorization", "Bearer " + admin))
+                .andExpect(status().isNoContent());
+        loginOk(email);
+    }
+
     // ---------- refresh / logout ----------
 
     @Test
@@ -319,6 +349,10 @@ class AuthFlowIntegrationTest {
         String email = registeredUser();
         jdbc.update("insert into user_roles (user_id, role) select id, 'ADMIN' from users where email = ?", email);
         return loginOk(email).access();
+    }
+
+    private UUID userId(String email) {
+        return jdbc.queryForObject("select id from users where email = ?", UUID.class, email);
     }
 
 }
