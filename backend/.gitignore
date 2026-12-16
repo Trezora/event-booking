@@ -39,3 +39,4 @@ build/
 .env
 .keys/
 *.pem
+!src/test/resources/keys/*.pem
