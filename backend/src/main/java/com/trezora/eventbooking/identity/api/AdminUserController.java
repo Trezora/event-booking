@@ -1,6 +1,9 @@
 package com.trezora.eventbooking.identity.api;
 
+import com.trezora.eventbooking.identity.application.dtos.AdminUserResponse;
 import com.trezora.eventbooking.identity.application.dtos.UserResponse;
+import com.trezora.eventbooking.identity.application.queries.GetUserByIdQuery;
+import com.trezora.eventbooking.identity.application.queries.GetUserByIdQueryHandler;
 import com.trezora.eventbooking.identity.application.queries.GetUsersQuery;
 import com.trezora.eventbooking.identity.application.queries.GetUsersQueryHandler;
 import com.trezora.eventbooking.identity.domain.enums.Role;
@@ -11,10 +14,9 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.web.PageableDefault;
 import org.springframework.security.access.prepost.PreAuthorize;
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RequestParam;
-import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.*;
+
+import java.util.UUID;
 
 @RestController
 @RequestMapping("/api/users")
@@ -23,6 +25,7 @@ import org.springframework.web.bind.annotation.RestController;
 public class AdminUserController {
 
     private final GetUsersQueryHandler getUsersQueryHandler;
+    private final GetUserByIdQueryHandler getUserByIdQueryHandler;
 
     @GetMapping
     public PageResponse<UserResponse> getUsers(
@@ -32,4 +35,10 @@ public class AdminUserController {
             @PageableDefault(size = 20, sort = "createdAt", direction = Sort.Direction.DESC) Pageable pageable) {
         return getUsersQueryHandler.handle(new GetUsersQuery(email, status, role, pageable));
     }
+
+    @GetMapping("/{id}")
+    public AdminUserResponse getUser(@PathVariable UUID id) {
+        return getUserByIdQueryHandler.handle(new GetUserByIdQuery(id));
+    }
+
 }

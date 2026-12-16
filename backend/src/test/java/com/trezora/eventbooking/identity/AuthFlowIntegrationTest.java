@@ -165,6 +165,26 @@ class AuthFlowIntegrationTest {
                 .andExpect(jsonPath("$.content[*].roles[*]").value(org.hamcrest.Matchers.hasItem("ADMIN")));
     }
 
+    @Test
+    void adminGetUser_returnsDetails() throws Exception {
+        String admin = adminToken();
+        String email = registeredUser();
+        UUID id = jdbc.queryForObject("select id from users where email = ?", UUID.class, email);
+
+        mockMvc.perform(get("/api/users/{id}", id).header("Authorization", "Bearer " + admin))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.email").value(email))
+                .andExpect(jsonPath("$.status").value("ACTIVE"))
+                .andExpect(jsonPath("$.passwordHash").doesNotExist());
+    }
+
+    @Test
+    void adminGetUser_unknownId_returns404() throws Exception {
+        mockMvc.perform(get("/api/users/{id}", UUID.randomUUID())
+                        .header("Authorization", "Bearer " + adminToken()))
+                .andExpect(status().isNotFound());
+    }
+
     // ---------- refresh / logout ----------
 
     @Test
