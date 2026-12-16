@@ -15,7 +15,7 @@ import com.trezora.eventbooking.TestcontainersConfiguration;
 
 import java.util.UUID;
 
-import static org.assertj.core.api.AssertionsForClassTypes.assertThat;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -129,14 +129,40 @@ class AuthFlowIntegrationTest {
     }
 
     @Test
-    void adminEndpoint_asAdmin_returns200() throws Exception {
+    void adminSearch_returnsPagedResponse() throws Exception {
+        String admin = adminToken();
 
+        mockMvc.perform(get("/api/users").header("Authorization", "Bearer " + admin))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content").isArray())
+                .andExpect(jsonPath("$.page").value(0))
+                .andExpect(jsonPath("$.size").value(20))
+                .andExpect(jsonPath("$.totalElements").isNumber());
+    }
+
+    @Test
+    void adminSearch_filtersByEmail() throws Exception {
+        String admin = adminToken();
         String email = registeredUser();
-        jdbc.update("insert into user_roles (user_id, role) select id, 'ADMIN' from users where email = ?", email);
-        Tokens tokens = loginOk(email);
 
-        mockMvc.perform(get("/api/users").header("Authorization", "Bearer " + tokens.access()))
-                .andExpect(status().isOk());
+        mockMvc.perform(get("/api/users")
+                        .param("email", email)
+                        .header("Authorization", "Bearer " + admin))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.content[0].email").value(email));
+    }
+
+    @Test
+    void adminSearch_filtersByRole() throws Exception {
+        String admin = adminToken();
+
+        mockMvc.perform(get("/api/users")
+                        .param("role", "ADMIN")
+                        .header("Authorization", "Bearer " + admin))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(org.hamcrest.Matchers.greaterThanOrEqualTo(1)))
+                .andExpect(jsonPath("$.content[*].roles[*]").value(org.hamcrest.Matchers.hasItem("ADMIN")));
     }
 
     // ---------- refresh / logout ----------
@@ -230,6 +256,12 @@ class AuthFlowIntegrationTest {
         return """
                 {"refreshToken":"%s"}
                 """.formatted(refreshToken);
+    }
+
+    private String adminToken() throws Exception {
+        String email = registeredUser();
+        jdbc.update("insert into user_roles (user_id, role) select id, 'ADMIN' from users where email = ?", email);
+        return loginOk(email).access();
     }
 
 }
