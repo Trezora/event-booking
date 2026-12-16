@@ -1,7 +1,6 @@
-package com.trezora.eventbooking.identity.application;
+package com.trezora.eventbooking.identity.application.commands;
 
 import com.trezora.eventbooking.identity.application.dtos.AuthResponse;
-import com.trezora.eventbooking.identity.application.dtos.LoginRequest;
 import com.trezora.eventbooking.identity.domain.entities.RefreshToken;
 import com.trezora.eventbooking.identity.domain.entities.User;
 import com.trezora.eventbooking.identity.persistence.RefreshTokenRepository;
@@ -22,7 +21,8 @@ import java.util.UUID;
 
 @Service
 @RequiredArgsConstructor
-public class LoginService {
+@Transactional(noRollbackFor = InvalidCredentialsException.class)
+public class LoginUserCommandHandler {
 
     private static final int MAX_FAILED_ATTEMPTS = 3;
     private static final Duration LOCK_DURATION = Duration.ofMinutes(15);
@@ -35,11 +35,11 @@ public class LoginService {
     private final JwtProperties jwtProperties;
     private final Clock clock;
 
-    @Transactional(noRollbackFor = InvalidCredentialsException.class)
-    public AuthResponse login(LoginRequest request, String userAgent, String ipAddress) {
+    public AuthResponse handle(LoginUserCommand command) {
+
         Instant now = Instant.now(clock);
 
-        String email = request.email().trim().toLowerCase(Locale.ROOT);
+        String email = command.email().trim().toLowerCase(Locale.ROOT);
 
         User user = userRepository.findByEmail(email)
                 .orElseThrow(InvalidCredentialsException::new);
@@ -48,7 +48,7 @@ public class LoginService {
             throw new InvalidCredentialsException();
         }
 
-        if (user.getPasswordHash() == null || !passwordEncoder.matches(request.password(), user.getPasswordHash())) {
+        if (user.getPasswordHash() == null || !passwordEncoder.matches(command.password(), user.getPasswordHash())) {
             user.recordFailedLogin(now, MAX_FAILED_ATTEMPTS,  LOCK_DURATION);
             throw new InvalidCredentialsException();
         }
@@ -64,8 +64,8 @@ public class LoginService {
                 tokenService.hash(refreshToken),
                 UUID.randomUUID(),
                 tokenService.refreshTokenExpiry(),
-                userAgent,
-                ipAddress
+                command.userAgent(),
+                command.ipAddress()
         ));
 
         return new AuthResponse(
@@ -74,5 +74,7 @@ public class LoginService {
                 "Bearer",
                 jwtProperties.accessTokenTtl().toSeconds()
         );
+
+
     }
 }
