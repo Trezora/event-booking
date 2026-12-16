@@ -15,9 +15,8 @@ import com.trezora.eventbooking.TestcontainersConfiguration;
 
 import java.util.UUID;
 
-import static org.assertj.core.api.AssertionsForClassTypes.assertThat;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -129,14 +128,150 @@ class AuthFlowIntegrationTest {
     }
 
     @Test
-    void adminEndpoint_asAdmin_returns200() throws Exception {
+    void adminSearch_returnsPagedResponse() throws Exception {
+        String admin = adminToken();
 
+        mockMvc.perform(get("/api/users").header("Authorization", "Bearer " + admin))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content").isArray())
+                .andExpect(jsonPath("$.page").value(0))
+                .andExpect(jsonPath("$.size").value(20))
+                .andExpect(jsonPath("$.totalElements").isNumber());
+    }
+
+    @Test
+    void adminSearch_filtersByEmail() throws Exception {
+        String admin = adminToken();
+        String email = registeredUser();
+
+        mockMvc.perform(get("/api/users")
+                        .param("email", email)
+                        .header("Authorization", "Bearer " + admin))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.content[0].email").value(email));
+    }
+
+    @Test
+    void adminSearch_filtersByRole() throws Exception {
+        String admin = adminToken();
+
+        mockMvc.perform(get("/api/users")
+                        .param("role", "ADMIN")
+                        .header("Authorization", "Bearer " + admin))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(org.hamcrest.Matchers.greaterThanOrEqualTo(1)))
+                .andExpect(jsonPath("$.content[*].roles[*]").value(org.hamcrest.Matchers.hasItem("ADMIN")));
+    }
+
+    @Test
+    void adminGetUser_returnsDetails() throws Exception {
+        String admin = adminToken();
+        String email = registeredUser();
+        UUID id = jdbc.queryForObject("select id from users where email = ?", UUID.class, email);
+
+        mockMvc.perform(get("/api/users/{id}", id).header("Authorization", "Bearer " + admin))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.email").value(email))
+                .andExpect(jsonPath("$.status").value("ACTIVE"))
+                .andExpect(jsonPath("$.passwordHash").doesNotExist());
+    }
+
+    @Test
+    void adminGetUser_unknownId_returns404() throws Exception {
+        mockMvc.perform(get("/api/users/{id}", UUID.randomUUID())
+                        .header("Authorization", "Bearer " + adminToken()))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void adminDisableUser_blocksLoginAndRefresh() throws Exception {
+        String admin = adminToken();
+        String email = registeredUser();
+        Tokens userTokens = loginOk(email);
+        UUID id = jdbc.queryForObject("select id from users where email = ?", UUID.class, email);
+
+        mockMvc.perform(post("/api/users/{id}/disable", id).header("Authorization", "Bearer " + admin))
+                .andExpect(status().isNoContent());
+
+        login(email, PASSWORD).andExpect(status().isUnauthorized());
+        refresh(userTokens.refresh()).andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void adminDisableSelf_returns409() throws Exception {
         String email = registeredUser();
         jdbc.update("insert into user_roles (user_id, role) select id, 'ADMIN' from users where email = ?", email);
-        Tokens tokens = loginOk(email);
+        String admin = loginOk(email).access();
+        UUID id = jdbc.queryForObject("select id from users where email = ?", UUID.class, email);
 
-        mockMvc.perform(get("/api/users").header("Authorization", "Bearer " + tokens.access()))
-                .andExpect(status().isOk());
+        mockMvc.perform(post("/api/users/{id}/disable", id).header("Authorization", "Bearer " + admin))
+                .andExpect(status().isConflict());
+    }
+
+    @Test
+    void adminEnable_allowsLoginAgain() throws Exception {
+        String admin = adminToken();
+        String email = registeredUser();
+        UUID id = userId(email);
+
+        mockMvc.perform(post("/api/users/{id}/disable", id).header("Authorization", "Bearer " + admin))
+                .andExpect(status().isNoContent());
+        login(email, PASSWORD).andExpect(status().isUnauthorized());
+
+        mockMvc.perform(post("/api/users/{id}/enable", id).header("Authorization", "Bearer " + admin))
+                .andExpect(status().isNoContent());
+        loginOk(email);
+    }
+
+    @Test
+    void adminUnlock_allowsLoginBeforeLockExpires() throws Exception {
+        String admin = adminToken();
+        String email = registeredUser();
+
+        for (int i = 0; i < 3; i++) {
+            login(email, "wrongpass").andExpect(status().isUnauthorized());
+        }
+        login(email, PASSWORD).andExpect(status().isUnauthorized());   // locked
+
+        mockMvc.perform(post("/api/users/{id}/unlock", userId(email)).header("Authorization", "Bearer " + admin))
+                .andExpect(status().isNoContent());
+        loginOk(email);
+    }
+
+    @Test
+    void adminGrantOrganizer_appearsAfterNextLogin() throws Exception {
+        String admin = adminToken();
+        String email = registeredUser();
+
+        mockMvc.perform(post("/api/users/{id}/roles/ORGANIZER", userId(email))
+                        .header("Authorization", "Bearer " + admin))
+                .andExpect(status().isNoContent());
+
+        String token = loginOk(email).access();
+        mockMvc.perform(get("/api/user").header("Authorization", "Bearer " + token))
+                .andExpect(jsonPath("$.roles", org.hamcrest.Matchers.hasItem("ORGANIZER")));
+    }
+
+    @Test
+    void adminRevokeLastRole_returns409() throws Exception {
+        String admin = adminToken();
+        String email = registeredUser();   // has only ATTENDEE
+
+        mockMvc.perform(delete("/api/users/{id}/roles/ATTENDEE", userId(email))
+                        .header("Authorization", "Bearer " + admin))
+                .andExpect(status().isConflict());
+    }
+
+    @Test
+    void adminRevokeOwnAdmin_returns409() throws Exception {
+        String email = registeredUser();
+        jdbc.update("insert into user_roles (user_id, role) select id, 'ADMIN' from users where email = ?", email);
+        String admin = loginOk(email).access();
+
+        mockMvc.perform(delete("/api/users/{id}/roles/ADMIN", userId(email))
+                        .header("Authorization", "Bearer " + admin))
+                .andExpect(status().isConflict());
     }
 
     // ---------- refresh / logout ----------
@@ -174,6 +309,18 @@ class AuthFlowIntegrationTest {
                 .andExpect(status().isNoContent());
 
         refresh(tokens.refresh()).andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void refresh_stillWorks_whenAccountIsLockedByFailedLogins() throws Exception {
+        String email = registeredUser();
+        Tokens tokens = loginOk(email);
+
+        for (int i = 0; i < 3; i++) {
+            login(email, "wrongpass").andExpect(status().isUnauthorized());
+        }
+
+        refreshOk(tokens.refresh());
     }
 
     // ---------- helpers
@@ -230,6 +377,16 @@ class AuthFlowIntegrationTest {
         return """
                 {"refreshToken":"%s"}
                 """.formatted(refreshToken);
+    }
+
+    private String adminToken() throws Exception {
+        String email = registeredUser();
+        jdbc.update("insert into user_roles (user_id, role) select id, 'ADMIN' from users where email = ?", email);
+        return loginOk(email).access();
+    }
+
+    private UUID userId(String email) {
+        return jdbc.queryForObject("select id from users where email = ?", UUID.class, email);
     }
 
 }

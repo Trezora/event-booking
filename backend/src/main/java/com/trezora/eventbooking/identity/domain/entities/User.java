@@ -3,6 +3,7 @@ package com.trezora.eventbooking.identity.domain.entities;
 import com.trezora.eventbooking.identity.domain.enums.AuthProvider;
 import com.trezora.eventbooking.identity.domain.enums.Role;
 import com.trezora.eventbooking.identity.domain.enums.UserStatus;
+import com.trezora.eventbooking.identity.shared.exceptions.UserMustHaveRoleException;
 import jakarta.persistence.*;
 import lombok.AccessLevel;
 import lombok.Getter;
@@ -96,7 +97,7 @@ public class User {
     }
 
     public boolean canLogIn(Instant now) {
-        return status != UserStatus.DISABLED && !isLocked(now);
+        return status == UserStatus.ACTIVE && !isLocked(now);
     }
 
     public void recordSuccessfulLogin(Instant now) {
@@ -130,6 +131,9 @@ public class User {
     }
 
     public void revokeRole(Role role) {
+        if (roles.contains(role) && roles.size() == 1) {
+            throw new UserMustHaveRoleException();
+        }
         roles.remove(role);
     }
 
@@ -140,6 +144,18 @@ public class User {
     public void disable() {
         this.status = UserStatus.DISABLED;
     }
+
+    public void enable() {
+        this.status = UserStatus.ACTIVE;
+        unlock();
+    }
+
+    public void unlock() {
+        this.failedLoginCount = 0;
+        this.lockedUntil = null;
+    }
+
+    public boolean isActive() { return status == UserStatus.ACTIVE; }
 
     public Set<Role> getRoles() {
         return Collections.unmodifiableSet(roles);

@@ -47,7 +47,8 @@ public class RefreshTokenCommandHandler {
 
         User user = userRepository.findById(current.getUserId())
                 .orElseThrow(InvalidRefreshTokenException::new);
-        if (!user.canLogIn(now)) {
+
+        if (!user.isActive()) {
             refreshTokenRepository.revokeFamily(current.getFamilyId(), now);
             throw new InvalidRefreshTokenException();
         }
