@@ -1,5 +1,7 @@
 package com.trezora.eventbooking.identity.api;
 
+import com.trezora.eventbooking.identity.application.commands.DisableUserCommand;
+import com.trezora.eventbooking.identity.application.commands.DisableUserCommandHandler;
 import com.trezora.eventbooking.identity.application.dtos.AdminUserResponse;
 import com.trezora.eventbooking.identity.application.dtos.UserResponse;
 import com.trezora.eventbooking.identity.application.queries.GetUserByIdQuery;
@@ -13,9 +15,13 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.web.PageableDefault;
+import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.Objects;
 import java.util.UUID;
 
 @RestController
@@ -26,6 +32,7 @@ public class AdminUserController {
 
     private final GetUsersQueryHandler getUsersQueryHandler;
     private final GetUserByIdQueryHandler getUserByIdQueryHandler;
+    private final DisableUserCommandHandler disableUserCommandHandler;
 
     @GetMapping
     public PageResponse<UserResponse> getUsers(
@@ -39,6 +46,13 @@ public class AdminUserController {
     @GetMapping("/{id}")
     public AdminUserResponse getUser(@PathVariable UUID id) {
         return getUserByIdQueryHandler.handle(new GetUserByIdQuery(id));
+    }
+
+    @PostMapping("/{id}/disable")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void disableUser(@PathVariable UUID id, @AuthenticationPrincipal Jwt jwt) {
+        UUID actorId = UUID.fromString(Objects.requireNonNull(jwt.getSubject(), "JWT subject is required"));
+        disableUserCommandHandler.handle(new DisableUserCommand(id, actorId));
     }
 
 }

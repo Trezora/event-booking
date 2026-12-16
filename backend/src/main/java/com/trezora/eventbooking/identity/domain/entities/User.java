@@ -96,7 +96,7 @@ public class User {
     }
 
     public boolean canLogIn(Instant now) {
-        return status != UserStatus.DISABLED && !isLocked(now);
+        return status == UserStatus.ACTIVE && !isLocked(now);
     }
 
     public void recordSuccessfulLogin(Instant now) {
@@ -140,6 +140,14 @@ public class User {
     public void disable() {
         this.status = UserStatus.DISABLED;
     }
+
+    public void enable() {
+        this.status = UserStatus.ACTIVE;
+        this.failedLoginCount = 0;
+        this.lockedUntil = null;
+    }
+
+    public boolean isActive() { return status == UserStatus.ACTIVE; }
 
     public Set<Role> getRoles() {
         return Collections.unmodifiableSet(roles);

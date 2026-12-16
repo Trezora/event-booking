@@ -185,6 +185,31 @@ class AuthFlowIntegrationTest {
                 .andExpect(status().isNotFound());
     }
 
+    @Test
+    void adminDisableUser_blocksLoginAndRefresh() throws Exception {
+        String admin = adminToken();
+        String email = registeredUser();
+        Tokens userTokens = loginOk(email);
+        UUID id = jdbc.queryForObject("select id from users where email = ?", UUID.class, email);
+
+        mockMvc.perform(post("/api/users/{id}/disable", id).header("Authorization", "Bearer " + admin))
+                .andExpect(status().isNoContent());
+
+        login(email, PASSWORD).andExpect(status().isUnauthorized());
+        refresh(userTokens.refresh()).andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void adminDisableSelf_returns409() throws Exception {
+        String email = registeredUser();
+        jdbc.update("insert into user_roles (user_id, role) select id, 'ADMIN' from users where email = ?", email);
+        String admin = loginOk(email).access();
+        UUID id = jdbc.queryForObject("select id from users where email = ?", UUID.class, email);
+
+        mockMvc.perform(post("/api/users/{id}/disable", id).header("Authorization", "Bearer " + admin))
+                .andExpect(status().isConflict());
+    }
+
     // ---------- refresh / logout ----------
 
     @Test
@@ -220,6 +245,18 @@ class AuthFlowIntegrationTest {
                 .andExpect(status().isNoContent());
 
         refresh(tokens.refresh()).andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void refresh_stillWorks_whenAccountIsLockedByFailedLogins() throws Exception {
+        String email = registeredUser();
+        Tokens tokens = loginOk(email);
+
+        for (int i = 0; i < 3; i++) {
+            login(email, "wrongpass").andExpect(status().isUnauthorized());
+        }
+
+        refreshOk(tokens.refresh());
     }
 
     // ---------- helpers
