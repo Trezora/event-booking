@@ -1,17 +1,18 @@
-package com.trezora.eventbooking.identity.application;
+package com.trezora.eventbooking.identity.application.commands;
 
 import com.trezora.eventbooking.identity.persistence.RefreshTokenRepository;
 import com.trezora.eventbooking.identity.security.TokenService;
-import jakarta.transaction.Transactional;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
 import java.time.Instant;
 
 @Service
 @RequiredArgsConstructor
-public class LogoutService {
+@Transactional
+public class LogoutUserCommandHandler {
 
     private final RefreshTokenRepository refreshTokenRepository;
 
@@ -19,10 +20,10 @@ public class LogoutService {
 
     private final Clock clock;
 
-    @Transactional
-    public void logout(String rawRefreshToken) {
+    public void handle(LogoutUserCommand command) {
         refreshTokenRepository
-                .findByTokenHashForUpdate(tokenService.hash(rawRefreshToken))
+                .findByTokenHashForUpdate(tokenService.hash(command.refreshToken()))
                 .ifPresent(token -> token.revoke(Instant.now(clock)));
     }
+
 }

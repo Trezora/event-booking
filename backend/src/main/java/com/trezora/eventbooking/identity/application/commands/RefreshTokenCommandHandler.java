@@ -1,4 +1,4 @@
-package com.trezora.eventbooking.identity.application;
+package com.trezora.eventbooking.identity.application.commands;
 
 import com.trezora.eventbooking.identity.application.dtos.AuthResponse;
 import com.trezora.eventbooking.identity.domain.entities.RefreshToken;
@@ -17,7 +17,8 @@ import java.time.Instant;
 
 @Service
 @RequiredArgsConstructor
-public class RefreshTokenService {
+@Transactional(noRollbackFor = InvalidRefreshTokenException.class)
+public class RefreshTokenCommandHandler {
 
     private final RefreshTokenRepository refreshTokenRepository;
     private final UserRepository userRepository;
@@ -27,13 +28,12 @@ public class RefreshTokenService {
     private final JwtProperties jwtProperties;
     private final Clock clock;
 
-    @Transactional(noRollbackFor = InvalidRefreshTokenException.class)
-    public AuthResponse refresh(String rawRefreshToken, String userAgent, String ipAddress) {
+    public AuthResponse handle(RefreshTokenCommand command) {
 
         Instant now = Instant.now(clock);
 
         RefreshToken current = refreshTokenRepository
-                .findByTokenHashForUpdate(tokenService.hash(rawRefreshToken))
+                .findByTokenHashForUpdate(tokenService.hash(command.refreshToken()))
                 .orElseThrow(InvalidRefreshTokenException::new);
 
         if (current.isRevoked()) {
@@ -58,8 +58,8 @@ public class RefreshTokenService {
                 tokenService.hash(newRawRefreshToken),
                 current.getFamilyId(),
                 tokenService.refreshTokenExpiry(),
-                userAgent,
-                ipAddress
+                command.userAgent(),
+                command.ipAddress()
         );
         refreshTokenRepository.save(next);
         current.markReplacedBy(next.getId(), now);

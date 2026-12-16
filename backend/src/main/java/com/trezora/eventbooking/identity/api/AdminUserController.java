@@ -1,7 +1,7 @@
 package com.trezora.eventbooking.identity.api;
 
-import com.trezora.eventbooking.identity.application.UserService;
 import com.trezora.eventbooking.identity.application.dtos.UserResponse;
+import com.trezora.eventbooking.identity.application.queries.GetUsersListQueryHandler;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -16,10 +16,10 @@ import java.util.List;
 @PreAuthorize("hasRole('ADMIN')")
 public class AdminUserController {
 
-    private final UserService userService;
+    private final GetUsersListQueryHandler getUsersListQueryHandler;
 
     @GetMapping
     public List<UserResponse> listUsers() {
-        return userService.listUsers();
+        return getUsersListQueryHandler.handle();
     }
 }
