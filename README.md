@@ -1,15 +1,17 @@
 # Event Booking Platform
 
 ![Backend CI](https://github.com/Trezora/event-booking/actions/workflows/backend-ci.yml/badge.svg)
+![Frontend CI](https://github.com/Trezora/event-booking/actions/workflows/frontend-ci.yml/badge.svg)
 
 A full-stack event booking platform. Organizers publish events, attendees discover them and book tickets.
 This repository is a portfolio project built with production practices in mind: a modular monolith,
 versioned database migrations, stateless JWT authentication with refresh-token rotation, CQRS-style
 use cases, integration tests against a real database, and CI on every pull request.
 
-> **Status:** Phase 1 (backend) is complete. The **Identity** module (registration, login, JWT auth,
-> refresh tokens, roles, admin user management) is done, tested and running in CI.
-> Next: the Phase 1 frontend, then the Catalog module (events and ticket types).
+> **Status:** Phase 1 is complete, backend and frontend. The **Identity** module (registration, login,
+> JWT auth, refresh tokens, roles, admin user management) is done, tested and running in CI, with a
+> Next.js frontend for login, registration, profile and admin user management.
+> Next: the Catalog module (events and ticket types).
 
 ---
 
@@ -17,17 +19,18 @@ use cases, integration tests against a real database, and CI on every pull reque
 
 1. [Tech stack](#tech-stack)
 2. [Architecture](#architecture)
-3. [Project structure](#project-structure)
-4. [Getting started](#getting-started)
-5. [Authentication design](#authentication-design)
-6. [Admin user management](#admin-user-management)
-7. [Error handling](#error-handling)
-8. [Database](#database)
-9. [API reference](#api-reference)
-10. [Testing](#testing)
-11. [CI and branch protection](#ci-and-branch-protection)
-12. [Design decisions](#design-decisions)
-13. [Roadmap](#roadmap)
+3. [Frontend](#frontend)
+4. [Project structure](#project-structure)
+5. [Getting started](#getting-started)
+6. [Authentication design](#authentication-design)
+7. [Admin user management](#admin-user-management)
+8. [Error handling](#error-handling)
+9. [Database](#database)
+10. [API reference](#api-reference)
+11. [Testing](#testing)
+12. [CI and branch protection](#ci-and-branch-protection)
+13. [Design decisions](#design-decisions)
+14. [Roadmap](#roadmap)
 
 ---
 
@@ -145,12 +148,93 @@ loginHandler.handle(new LoginUserCommand(request.email(), request.password(), ip
 
 ---
 
+## Frontend
+
+**Stack:** Next.js 16 (App Router, React 19, TypeScript), Tailwind CSS 4, shadcn/ui (Base UI),
+react-hook-form + zod, `openapi-typescript` + `openapi-fetch`, pnpm.
+
+### Backend-for-Frontend (BFF): tokens never reach the browser
+
+```
+Browser ──httpOnly cookies──▶ Next.js server ──Authorization: Bearer──▶ Spring API
+```
+
+- Login and logout are **server actions**. The Next.js server calls Spring and stores the access and
+  refresh tokens in **httpOnly, SameSite=Lax (Secure in production) cookies**. Browser JavaScript can't
+  read them (`document.cookie` shows nothing), so an XSS bug cannot steal a token.
+- Every API call is made by the Next.js server, which adds the `Authorization` header. The browser never
+  talks to Spring directly, so there is no CORS configuration and the API address stays private
+  (`API_BASE_URL` is a server-only variable).
+- **Automatic refresh in `proxy.ts`:** the access cookie expires 30 s before the JWT. On the next
+  request the proxy calls `/api/auth/refresh`, stores the rotated tokens and passes them to the page
+  being rendered. Parallel requests share **one** refresh call (in-flight de-duplication per server
+  instance); otherwise the second request would present an already-rotated token and the backend's
+  reuse detection would revoke the whole session.
+
+### Route protection
+
+`proxy.ts` redirects anonymous users to `/login?next=…` (validated against open redirects), keeps
+logged-in users out of `/login` and `/register`, and only lets users with the `ADMIN` role into
+`/admin`. This is UX only: the proxy reads the role claim without verifying the signature, while Spring
+verifies every API call.
+
+When Spring rejects a session whose cookie is still present (`401` invalid token, `404` deleted user),
+pages redirect to the `/auth/session-expired` route handler. It checks the session again, so a link from
+another site can't log anyone out, then revokes the refresh token, clears the cookies and sends the user
+to `/login`. Without it, the proxy (cookie present → "logged in") and the page (API says no) would
+redirect to each other forever. A forged cookie ends up there too: every API call fails and the session
+is cleared. Server errors (5xx) are shown as errors, never treated as a logout.
+
+### Type-safe API client
+
+`pnpm api:types` generates TypeScript types from the backend's OpenAPI document
+(`/v3/api-docs`) into `src/lib/api/schema.d.ts` (committed). Every request and response is typed, so a
+backend DTO change shows up as a compile error in the frontend. `import "server-only"` makes the build
+fail if browser code ever imports the API client.
+
+### Validation and errors
+
+Forms validate with zod in the browser for instant feedback, the **same schema runs again in the
+server action** (every exported server action is a public endpoint), and Spring validates a third time.
+Spring's Problem Details `errors` map is shown under the matching form fields; other errors appear as
+messages or toasts.
+
+### Pages
+
+| Route | Who | What |
+|---|---|---|
+| `/login`, `/register` | anonymous | sign in / create account (auto-login after register) |
+| `/profile` | logged in | profile card with roles |
+| `/admin/users` | ADMIN | search with filters and pagination (state kept in the URL) |
+| `/admin/users/[id]` | ADMIN | details, disable/enable, unlock, grant/revoke roles |
+
+### Run locally
+
+Requires Node 26 (pinned in `.node-version`, picked up by fnm/nvm) and pnpm.
+
+```bash
+cd frontend
+cp .env.example .env.local      # API_BASE_URL=http://localhost:8080
+pnpm install
+pnpm dev                        # http://localhost:3000 (Spring must run on 8080)
+```
+
+| Script | What |
+|---|---|
+| `pnpm lint` | ESLint |
+| `pnpm typecheck` | `next typegen` (route types such as `PageProps`) then `tsc --noEmit` |
+| `pnpm build` | production build |
+| `pnpm api:types` | regenerate `schema.d.ts` from the running backend |
+
+---
+
 ## Project structure
 
 ```
 event-booking/
 ├── .github/workflows/
-│   └── backend-ci.yml        build + tests on every PR
+│   ├── backend-ci.yml        build + tests on every PR
+│   └── frontend-ci.yml       lint + typecheck + build on every PR
 ├── backend/                  Spring Boot application
 │   ├── compose.yaml          local infrastructure (Postgres, Redis, RabbitMQ, Mailpit)
 │   ├── .env                  local secrets for compose (git-ignored)
@@ -167,7 +251,7 @@ event-booking/
 │           └── resources/
 │               ├── application-test.yaml
 │               └── keys/               test-only JWT key pair (committed on purpose)
-├── frontend/                 (next) Next.js + TypeScript
+├── frontend/                 Next.js + TypeScript (BFF, see [Frontend](#frontend))
 └── docs/                     architecture notes, Postman collection
 ```
 
@@ -180,6 +264,7 @@ event-booking/
 - Java 25 (for example Temurin 25)
 - Docker Desktop
 - OpenSSL (preinstalled on macOS and most Linux distributions)
+- For the frontend: Node 26 (see `.node-version`) and pnpm
 
 ### 1. Create the local `.env` (in `backend/`)
 
@@ -219,6 +304,7 @@ and `.keys/` are found.
 
 | Service | URL / port |
 |---|---|
+| Frontend | http://localhost:3000 (see [Frontend → Run locally](#run-locally)) |
 | API | http://localhost:8080 |
 | Swagger UI | http://localhost:8080/swagger-ui.html |
 | OpenAPI JSON | http://localhost:8080/v3/api-docs |
@@ -582,11 +668,21 @@ the backend:
    integration tests run against a real PostgreSQL in CI too.
 3. On failure, upload the Surefire test reports as a build artifact.
 
-The workflow uses least-privilege permissions (`contents: read`) and cancels outdated runs for
-the same branch.
+`.github/workflows/frontend-ci.yml` runs on every pull request and on pushes to `main` that touch
+the frontend (or `.node-version`):
 
-`main` is protected by a ruleset: changes only arrive through pull requests, the `test` check must
-pass, force pushes and deletion are blocked. Every feature lives on its own branch
+1. Set up pnpm (version from `packageManager` in `package.json`) and the Node version from
+   `.node-version`, with a pnpm store cache.
+2. `pnpm install --frozen-lockfile`: fails if `package.json` and `pnpm-lock.yaml` disagree.
+3. `pnpm lint`, `pnpm typecheck`, `pnpm build` as separate steps, so a failure says what kind of
+   problem it is. No backend is needed: `schema.d.ts` is committed.
+
+Both workflows use least-privilege permissions (`contents: read`) and cancel outdated runs for
+the same branch. Neither filters `pull_request` by path, so both checks always report and can be
+required without blocking PRs that only touch the other side.
+
+`main` is protected by a ruleset: changes only arrive through pull requests, the `test` (backend) and
+`frontend` checks must pass, force pushes and deletion are blocked. Every feature lives on its own branch
 (`feat/`, `fix/`, `test/`, `ci/`, `refactor/`, `chore/`) with Conventional Commit messages.
 
 ---
@@ -625,7 +721,7 @@ pass, force pushes and deletion are blocked. Every feature lives on its own bran
 - [x] CI with GitHub Actions + protected `main`
 - [x] CQRS-style command/query handlers
 - [x] Admin user management (search, details, disable/enable, unlock, roles)
-- [ ] Frontend: Next.js login, register, profile and admin user screens
+- [x] Frontend: Next.js login, register, profile and admin user screens (BFF auth)
 
 **Next phases**
 - [ ] Catalog module: events, ticket types, organizer workflow, public search

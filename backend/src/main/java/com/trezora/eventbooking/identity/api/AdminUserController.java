@@ -2,7 +2,6 @@ package com.trezora.eventbooking.identity.api;
 
 import com.trezora.eventbooking.identity.application.commands.*;
 import com.trezora.eventbooking.identity.application.dtos.AdminUserResponse;
-import com.trezora.eventbooking.identity.application.dtos.UserResponse;
 import com.trezora.eventbooking.identity.application.queries.GetUserByIdQuery;
 import com.trezora.eventbooking.identity.application.queries.GetUserByIdQueryHandler;
 import com.trezora.eventbooking.identity.application.queries.GetUsersQuery;
@@ -11,6 +10,7 @@ import com.trezora.eventbooking.identity.domain.enums.Role;
 import com.trezora.eventbooking.identity.domain.enums.UserStatus;
 import com.trezora.eventbooking.shared.web.PageResponse;
 import lombok.RequiredArgsConstructor;
+import org.springdoc.core.annotations.ParameterObject;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.web.PageableDefault;
@@ -38,10 +38,11 @@ public class AdminUserController {
     private final RevokeRoleCommandHandler revokeRoleCommandHandler;
 
     @GetMapping
-    public PageResponse<UserResponse> getUsers(
+    public PageResponse<AdminUserResponse> getUsers(
             @RequestParam(required = false) String email,
             @RequestParam(required = false) UserStatus status,
             @RequestParam(required = false) Role role,
+            @ParameterObject
             @PageableDefault(size = 20, sort = "createdAt", direction = Sort.Direction.DESC) Pageable pageable) {
         return getUsersQueryHandler.handle(new GetUsersQuery(email, status, role, pageable));
     }
