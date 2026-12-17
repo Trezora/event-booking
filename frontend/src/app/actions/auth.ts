@@ -33,7 +33,14 @@ export async function loginAction(_prev: LoginState, formData: FormData): Promis
     jar.set(accessCookie(data.accessToken, data.expiresIn ?? 900));
     jar.set(refreshCookie(data.refreshToken));
 
-    redirect("/profile");
+    redirect(safeNext(formData.get("next")));
+}
+
+function safeNext(next: FormDataEntryValue | null): string {
+    if (typeof next === "string" && next.startsWith("/") && !next.startsWith("//")) {
+        return next;
+    }
+    return "/profile";
 }
 
 export async function logoutAction() {
