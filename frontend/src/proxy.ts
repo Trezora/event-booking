@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { ACCESS_COOKIE, REFRESH_COOKIE, accessCookie, refreshCookie } from "@/lib/auth/cookies";
+import { rolesFrom } from "@/lib/auth/jwt";
 
 type Tokens = { accessToken: string; refreshToken: string; expiresIn: number };
 
@@ -32,17 +33,6 @@ function refreshOnce(refreshToken: string, userAgent: string) {
 
 function isPublic(pathname: string) {
     return PUBLIC_PATHS.some((p) => pathname === p || pathname.startsWith(`${p}/`));
-}
-
-// reads the roles claim WITHOUT verifying the signature: only for routing decisions (see above)
-function rolesFrom(accessToken: string): string[] {
-    try {
-        const payload = accessToken.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
-        const claims = JSON.parse(atob(payload));
-        return Array.isArray(claims.roles) ? claims.roles : [];
-    } catch {
-        return [];
-    }
 }
 
 // a redirect must also carry cookies that were refreshed/cleared in this same request
