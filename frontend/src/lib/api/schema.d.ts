@@ -214,24 +214,6 @@ export interface components {
             email: string;
             password: string;
         };
-        Pageable: {
-            /** Format: int32 */
-            page?: number;
-            /** Format: int32 */
-            size?: number;
-            sort?: string[];
-        };
-        PageResponseUserResponse: {
-            content?: components["schemas"]["UserResponse"][];
-            /** Format: int32 */
-            page?: number;
-            /** Format: int32 */
-            size?: number;
-            /** Format: int64 */
-            totalElements?: number;
-            /** Format: int32 */
-            totalPages?: number;
-        };
         AdminUserResponse: {
             /** Format: uuid */
             id?: string;
@@ -250,6 +232,17 @@ export interface components {
             emailVerifiedAt?: string;
             /** Format: date-time */
             createdAt?: string;
+        };
+        PageResponseAdminUserResponse: {
+            content?: components["schemas"]["AdminUserResponse"][];
+            /** Format: int32 */
+            page?: number;
+            /** Format: int32 */
+            size?: number;
+            /** Format: int64 */
+            totalElements?: number;
+            /** Format: int32 */
+            totalPages?: number;
         };
     };
     responses: never;
@@ -458,11 +451,16 @@ export interface operations {
     };
     getUsers: {
         parameters: {
-            query: {
+            query?: {
                 email?: string;
                 status?: "ACTIVE" | "LOCKED" | "DISABLED";
                 role?: "ATTENDEE" | "ORGANIZER" | "ADMIN";
-                pageable: components["schemas"]["Pageable"];
+                /** @description Zero-based page index (0..N) */
+                page?: number;
+                /** @description The size of the page to be returned */
+                size?: number;
+                /** @description Sorting criteria in the format: property,(asc|desc). Default sort order is ascending. Multiple sort criteria are supported. */
+                sort?: string[];
             };
             header?: never;
             path?: never;
@@ -476,7 +474,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "*/*": components["schemas"]["PageResponseUserResponse"];
+                    "*/*": components["schemas"]["PageResponseAdminUserResponse"];
                 };
             };
         };
