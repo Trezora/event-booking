@@ -7,8 +7,9 @@ import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { api } from "@/lib/api/client";
-import { ACCESS_COOKIE, REFRESH_COOKIE, accessCookie, refreshCookie } from "@/lib/auth/cookies";
+import { accessCookie, refreshCookie } from "@/lib/auth/cookies";
 import { rolesFrom } from "@/lib/auth/jwt";
+import { endSession } from "@/lib/auth/session";
 import { toActionError, type ActionResult } from "@/lib/api/problem";
 import { loginSchema, registerSchema, type LoginInput, type RegisterInput } from "@/lib/validation/auth";
 
@@ -65,15 +66,7 @@ export async function registerAction(values: RegisterInput): Promise<ActionResul
 }
 
 export async function logoutAction() {
-    const jar = await cookies();
-    const refreshToken = jar.get(REFRESH_COOKIE)?.value;
-
-    if (refreshToken) {
-        await api.POST("/api/auth/logout", { body: { refreshToken } }).catch(() => undefined);
-    }
-
-    jar.delete(ACCESS_COOKIE);
-    jar.delete(REFRESH_COOKIE);
+    await endSession();
     redirect("/login");
 }
 

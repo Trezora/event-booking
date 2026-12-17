@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { ACCESS_COOKIE, REFRESH_COOKIE, accessCookie, refreshCookie } from "@/lib/auth/cookies";
 import { rolesFrom } from "@/lib/auth/jwt";
+import { SESSION_EXPIRED_PATH } from "@/lib/auth/routes";
 
 type Tokens = { accessToken: string; refreshToken: string; expiresIn: number };
 
@@ -46,6 +47,11 @@ function redirectTo(url: URL, carry: NextResponse | null) {
 
 export async function proxy(request: NextRequest) {
     const { pathname, search } = request.nextUrl;
+
+    // 0) the session-expired handler clears cookies itself; any redirect here could loop
+    if (pathname === SESSION_EXPIRED_PATH) {
+        return NextResponse.next();
+    }
 
     let accessToken = request.cookies.get(ACCESS_COOKIE)?.value;
     const refreshToken = request.cookies.get(REFRESH_COOKIE)?.value;
