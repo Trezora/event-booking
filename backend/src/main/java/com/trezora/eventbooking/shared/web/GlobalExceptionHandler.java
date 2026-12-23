@@ -1,5 +1,6 @@
 package com.trezora.eventbooking.shared.web;
 
+import com.trezora.eventbooking.shared.exception.BadRequestException;
 import com.trezora.eventbooking.shared.exception.ConflictException;
 import com.trezora.eventbooking.shared.exception.NotFoundException;
 import com.trezora.eventbooking.shared.exception.UnauthorizedException;
@@ -23,17 +24,17 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     // ----- Domain exceptions -----
 
     @ExceptionHandler(NotFoundException.class)
-    ProblemDetail handleNotFound(NotFoundException ex) {
+    public ProblemDetail handleNotFound(NotFoundException ex) {
         return problem(HttpStatus.NOT_FOUND, "Resource not found", ex.getMessage());
     }
 
     @ExceptionHandler(ConflictException.class)
-    ProblemDetail handleConflict(ConflictException ex) {
+    public ProblemDetail handleConflict(ConflictException ex) {
         return problem(HttpStatus.CONFLICT, "Conflict", ex.getMessage());
     }
 
     @ExceptionHandler(UnauthorizedException.class)
-    ProblemDetail handleUnauthorized(UnauthorizedException ex) {
+    public ProblemDetail handleUnauthorized(UnauthorizedException ex) {
         return problem(HttpStatus.UNAUTHORIZED, "Unauthorized", ex.getMessage());
     }
 
@@ -43,10 +44,15 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
                 "The resource was modified by another request. Reload and try again.");
     }
 
+    @ExceptionHandler(BadRequestException.class)
+    public ProblemDetail handleBadRequest(BadRequestException ex) {
+        return problem(HttpStatus.BAD_REQUEST, "Bad request", ex.getMessage());
+    }
+
     // ----- @PreAuthorize failures (must NOT end up in the catch-all) -----
 
     @ExceptionHandler(AccessDeniedException.class)
-    ProblemDetail handleAccessDenied(AccessDeniedException ex) {
+    public ProblemDetail handleAccessDenied(AccessDeniedException ex) {
         return problem(HttpStatus.FORBIDDEN, "Forbidden", "You do not have permission to access this resource");
     }
 
@@ -72,7 +78,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     // ----- everything else -----
 
     @ExceptionHandler(Exception.class)
-    ProblemDetail handleUnexpected(Exception ex) {
+    public ProblemDetail handleUnexpected(Exception ex) {
         log.error("Unexpected error", ex);   // full details in logs only
         return problem(HttpStatus.INTERNAL_SERVER_ERROR, "Internal server error",
                 "An unexpected error occurred");
